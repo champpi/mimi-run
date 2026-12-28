@@ -89,11 +89,108 @@ if(!ac||!music)return
 let o=ac.createOscillator(),g=ac.createGain(),s=ac.currentTime+t
 o.frequency.value=f;g.gain.setValueAtTime(0,s);g.gain.linearRampToValueAtTime(v,s+.014);g.gain.exponentialRampToValueAtTime(.0001,s+d);o.connect(g).connect(ac.destination);o.start(s);o.stop(s+d)
 }
-$('sound').onclick=()=>{ac??=new AudioContext();ac.resume();music=!music;$('sound').innerHTML=icon(music?'sound':'mute');$('sound').title=music?'ปิดเสียง':'เปิดเสียง';if(!music)ac.suspend();else tone(660)}
-let beat=0
-setInterval(()=>{if(!music||document.hidden)return
-let root=[146.83,110,130.81,98][beat>>3];if(beat%8===0)tone(root,0,4,.033)
-let note=[2,3,4,0,5,4,3,0,2,4,6,5,0,4,0,3][beat%16];if(note)tone(root*note,0,2,.017);beat=(beat+1)%32},620)
+// Original dance-pop score, 126 BPM. Schedule on the audio clock for tight sixteenths.
+const pulse=60/126/4
+let bus,noise,nextTick=0,step=0,timer
+function band(){
+ bus=ac.createGain();bus.gain.value=.64
+ let limiter=ac.createDynamicsCompressor()
+ limiter.threshold.value=-13;limiter.knee.value=7;limiter.ratio.value=5
+ limiter.attack.value=.004;limiter.release.value=.12
+ bus.connect(limiter).connect(ac.destination)
+ noise=ac.createBuffer(1,Math.floor(ac.sampleRate*.28),ac.sampleRate)
+ let data=noise.getChannelData(0)
+ for(let i=0;i<data.length;i++)data[i]=Math.random()*2-1
+}
+function voice(t,key,len,level,type='triangle',tail=.06,pan=0){
+ let o=ac.createOscillator(),g=ac.createGain()
+ o.type=type;o.frequency.value=440*2**((key-69)/12)
+ g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(level,t+.008)
+ g.gain.exponentialRampToValueAtTime(level*.57,t+len)
+ g.gain.exponentialRampToValueAtTime(.0001,t+len+tail)
+ o.connect(g)
+ if(pan){let p=ac.createStereoPanner();p.pan.value=pan;g.connect(p).connect(bus)}else g.connect(bus)
+ o.start(t);o.stop(t+len+tail+.01)
+}
+function drum(t,volume,length,hz){
+ let s=ac.createBufferSource(),f=ac.createBiquadFilter(),v=ac.createGain()
+ s.buffer=noise;f.type='highpass';f.frequency.value=hz
+ v.gain.setValueAtTime(volume,t);v.gain.exponentialRampToValueAtTime(.0001,t+length)
+ s.connect(f).connect(v).connect(bus);s.start(t);s.stop(t+length)
+}
+function kick(t){
+ let o=ac.createOscillator(),g=ac.createGain()
+ o.frequency.setValueAtTime(154,t);o.frequency.exponentialRampToValueAtTime(49,t+.065)
+ g.gain.setValueAtTime(.48,t);g.gain.exponentialRampToValueAtTime(.001,t+.29)
+ o.connect(g).connect(bus);o.start(t);o.stop(t+.31)
+ drum(t,.075,.035,2400)
+}
+const chords=[
+ [38,62,66,69,76],[33,61,64,69,71],[35,62,66,69,73],[31,59,62,66,69],
+ [40,59,62,67,71],[42,61,64,69,73]
+]
+const melody=[
+ [78,0,76,78,0,81,0,0,0,78,0,76,74],
+ [0,73,0,76,0,0,81,0,83,0,81,0,76,0,73],
+ [74,0,78,0,0,81,0,83,0,0,78,0,76,78],
+ [79,0,0,78,0,76,0,0,74,0,0,71,0,0,73],
+ [0,0,71,0,74,0,0,76,0,0,74,0,71],
+ [0,69,0,0,73,0,76,0,0,73,0,69],
+ [0,71,0,74,0,0,78,0,0,76,0,74,0,0,71],
+ [69,0,0,0,0,71,0,73,0,0,76]
+]
+function arrange(k,t){
+ let bar=(k>>4)%32,i=k%16,b=bar%4,hook=bar<8||bar>=24,build=bar>=16&&bar<24
+ let id=(hook?[0,1,2,3]:build?[4,5,3,1]:[2,3,0,1])[b]
+ let [root,...keys]=chords[id],fill=bar%8===7&&i>=12
+ if(!fill&&(i===0||i===8||((hook||build)&&(i===4||i===12))||(!hook&&i===10)))kick(t)
+ if(i===4||i===12||fill){
+   drum(t,.17,.09,920);drum(t+.014,.13,.16,1150)
+   voice(t,51,.04,.105,'sine',.09)
+ }
+ if(i%4===2)drum(t,.096,hook?.16:.08,6500)
+ else if((hook&&i%2===0)||fill||bar===23)drum(t,.042,.052,7100)
+ if(i===0&&bar%8===0)drum(t,.09,.27,4800)
+ if(fill)return
+ if([0,3,6,8,10,14].includes(i)){
+   let key=root+(i===6||i===14?12:0),d=i===0?.26:.16
+   voice(t,key,d,.21,'sine');voice(t,key+12,d,.095,'triangle')
+ }
+ if((hook?[2,5,10,14]:[0,6,11]).includes(i)){
+   keys.forEach((key,j)=>{
+    voice(t+j*.006,key,hook?.105:.22,.05,'triangle',.125,j%2?.43:-.43)
+    voice(t+j*.006,key+12,.05,.012,'sine',.09)
+   })
+ }
+ let note=melody[hook?b:4+b][i]
+ if(build&&bar>=20&&i%2===0)note=keys[(i/2)%4]+12
+ if(note){
+   if(hook&&bar%8===7&&i===8)note=81
+   let d=i===12?.26:.134
+   voice(t,note,d,.114);voice(t,note+.08,d,.044,'sine',.105,-.23)
+   voice(t,note+12,.055,.025,'sine',.09,.3)
+   voice(t+3*pulse,note,.09,.024,'triangle',.12,.48)
+   if(bar>=24)voice(t,note-12,d,.047,'triangle',.09,-.35)
+ }
+}
+function schedule(){
+ if(!music||document.hidden)return
+ if(nextTick<ac.currentTime)nextTick=ac.currentTime+.025
+ while(nextTick<ac.currentTime+.16){arrange(step,nextTick);step=(step+1)%512;nextTick+=pulse}
+}
+$('sound').onclick=()=>{
+ if(!ac){ac=new AudioContext();band()}
+ music=!music
+ $('sound').innerHTML=icon(music?'sound':'mute')
+ $('sound').title=$('sound').ariaLabel=music?'ปิดเสียง':'เปิดเสียง'
+ if(music){ac.resume();schedule();timer=setInterval(schedule,35)}
+ else{clearInterval(timer);ac.suspend()}
+}
+document.addEventListener('visibilitychange',()=>{
+ if(!music)return
+ if(document.hidden)ac.suspend()
+ else{ac.resume();schedule()}
+})
 function save(){try{localStorage.setItem('pictora1',JSON.stringify(game));saved=true}catch{saved=false;try{localStorage.removeItem('pictora1')}catch{}}}
 function box(a,n){
 let xx=a.map(k=>k%n),yy=a.map(k=>Math.floor(k/n)),x=Math.min(...xx),y=Math.min(...yy)
